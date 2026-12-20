@@ -1,10 +1,11 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowRight, Settings } from "lucide-react";
+import { Settings } from "lucide-react";
 import BrandLogo from "./BrandLogo";
 import { useLanguage } from "./LanguageProvider";
 import { APP_VERSION } from "@/lib/appInfo";
+import AuthLanding from "./AuthLanding";
 
 export default function HomeScreenIntro() {
   const { text } = useLanguage();
@@ -26,14 +27,7 @@ export default function HomeScreenIntro() {
 
       <main className="bd-home-simple" aria-labelledby="home-title">
         <h1 id="home-title" className="sr-only">BD Studios Apps</h1>
-        <div className="flex flex-col items-center gap-3">
-          <Link href="/editor" className="bd-start-button bd-home-start">
-            {text("Memulai", "Start")} <ArrowRight size={19} aria-hidden="true" />
-          </Link>
-          <Link href="/background" className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-5 py-3 text-sm font-bold text-[var(--text)] no-underline transition hover:border-[var(--accent)] hover:text-[var(--accent-text)]">
-            Background Worker VPS
-          </Link>
-        </div>
+        <AuthLanding />
       </main>
     </div>
   );

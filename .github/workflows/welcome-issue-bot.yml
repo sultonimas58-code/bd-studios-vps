@@ -1,0 +1,60 @@
+name: 👋 Issue Welcome Bot
+
+on:
+  issues:
+    types: [opened]
+
+permissions:
+  issues: write
+
+jobs:
+  welcome:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Welcome new issue reporters
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const issue = context.payload.issue;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const username = issue.user.login;
+
+            if (issue.user.type === 'Bot') return;
+
+            const MARKER = '<!-- issue-welcome-reframe-v1 -->';
+            const { data: existing } = await github.rest.issues.listComments({
+              owner, repo, issue_number: issue.number, per_page: 10
+            });
+            if (existing.some(c => c.body.includes(MARKER))) return;
+
+            const body = [
+              MARKER,
+              `## 👋 Thanks for opening an issue, @${username}!`,
+              ``,
+              `Our maintainers will review this shortly 🚀`,
+              ``,
+              `### Before you start working`,
+              ``,
+              `- 📖 Read the [CONTRIBUTING.md](https://github.com/${owner}/${repo}/blob/main/CONTRIBUTING.md) guide`,
+              `- 💬 To work on it, comment **\`/assign\`** — the bot assigns the first person who asks (see [Claiming issues](https://github.com/${owner}/${repo}/blob/main/CONTRIBUTING.md#claim-an-issue))`,
+              `- 🔍 Search for [existing issues](https://github.com/${owner}/${repo}/issues) to avoid duplicates`,
+              ``,
+              `### For GSSoC'26 contributors`,
+              ``,
+              `If you're contributing under **GirlScript Summer of Code 2026**, claim the issue with \`/assign\` and link your PR with \`Closes #${issue.number}\`. Maintainers add the GSSoC labels.`,
+              ``,
+              `### Architecture notes`,
+              ``,
+              `Reframe is a **static Next.js app** with \`output: "export"\`. Key points:`,
+              `- All video processing uses FFmpeg.wasm (client-side, no server)`,
+              `- \`headers()\` in \`next.config.ts\` won't work — headers (including COOP/COEP for multi-threaded FFmpeg) go in \`netlify.toml\` and \`public/_headers\``,
+              `- \`not-found.tsx\` isn't supported by the static export`,
+              ``,
+              `Happy contributing! ⭐ [Star the repo](https://github.com/${owner}/${repo}) if you find it useful!`,
+            ].join('\n');
+
+            await github.rest.issues.createComment({
+              owner, repo, issue_number: issue.number, body
+            });

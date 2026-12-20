@@ -1,0 +1,428 @@
+"use client";
+
+import { useRef, useState, useEffect, useCallback } from "react";
+import { Film, Upload } from "lucide-react";
+import { cn, formatBytes, formatDuration } from "@/lib/utils";
+import { MAX_FILE_SIZE, WARNING_FILE_SIZE } from "@/lib/types";
+import { imageToVideoFile, isImageFile } from "@/lib/imageToVideo";
+import { useLanguage } from "./LanguageProvider";
+
+interface Props {
+  onFileSelect: (file: File | null) => void;
+  currentFile: File | null;
+  fileError: string;
+  duration: number;
+}
+
+/** Matches the extension check in useVideoEditor.handleFileSelect. */
+const SUPPORTED_FORMATS = "MP4, MOV, WebM, MKV and AVI";
+
+function UploadRequirements() {
+  const { text } = useLanguage();
+  return (
+    <section aria-labelledby="upload-requirements-title" className="px-1">
+      <h2 id="upload-requirements-title" className="sr-only">
+        {text("Sebelum mengunggah", "Before you upload")}
+      </h2>
+      <dl className="grid gap-x-8 gap-y-5 text-xs sm:grid-cols-3">
+        <div>
+          <dt className="marker">
+            <span aria-hidden="true">(</span>{text("Format", "Formats")}<span aria-hidden="true">)</span>
+          </dt>
+          <dd className="mt-2 max-w-[34ch] leading-5 text-[var(--muted)]">
+            {SUPPORTED_FORMATS}. {text(
+              "Gambar JPG, PNG, dan WebP otomatis diubah menjadi klip 5 detik. MP4 dengan video H.264 dan audio AAC paling direkomendasikan.",
+              "JPG, PNG and WebP images are converted into a 5-second clip automatically. MP4 with H.264 video and AAC audio is recommended."
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="marker">
+            <span aria-hidden="true">(</span>{text("Ukuran berkas", "File size")}<span aria-hidden="true">)</span>
+          </dt>
+          <dd className="mt-2 max-w-[34ch] leading-5 text-[var(--muted)]">
+            {text(
+              `Maksimal ${formatBytes(MAX_FILE_SIZE)}. Ekspor memuat video ke memori perangkat, sehingga berkas di atas ${formatBytes(WARNING_FILE_SIZE)} mungkin gagal pada perangkat dengan RAM terbatas.`,
+              `Up to ${formatBytes(MAX_FILE_SIZE)}. Export loads the video into device memory, so files above ${formatBytes(WARNING_FILE_SIZE)} may fail on devices with limited RAM.`
+            )}
+          </dd>
+        </div>
+        <div>
+          <dt className="marker">
+            <span aria-hidden="true">(</span>{text("Hasil", "Output")}<span aria-hidden="true">)</span>
+          </dt>
+          <dd className="mt-2 max-w-[34ch] leading-5 text-[var(--muted)]">
+            {text(
+              "MP4, WebM, MKV, atau GIF; ukuran siap untuk platform populer maupun ukuran pilihanmu.",
+              "MP4, WebM, MKV or GIF; sizes ready for popular platforms or any size you choose."
+            )}
+          </dd>
+        </div>
+      </dl>
+    </section>
+  );
+}
+
+// ── File info (shown after upload) ─────────────────────
+// Hoisted out of FileUpload: defining components inside a parent's body
+// recreates them on every render, forcing React to remount their subtree
+// (react-hooks/static-components) instead of reconciling it.
+interface FileInfoProps {
+  currentFile: File | null;
+  duration: number;
+  fileError: string;
+  onChangeClick: () => void;
+}
+
+function FileInfo({ currentFile, duration, fileError, onChangeClick }: FileInfoProps) {
+  const ext = currentFile?.name.includes(".") ? currentFile.name.split(".").pop() : "video";
+  return (
+    <div>
+      <div className="flex items-center gap-3">
+        <div
+          aria-hidden="true"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border-strong)] text-[var(--text-secondary)]"
+        >
+          <Film size={16} />
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium text-[var(--text)]" title={currentFile?.name}>
+            {currentFile?.name}
+          </p>
+          <p className="tabular text-xs text-[var(--muted)]">
+            <span className="uppercase">{ext}</span>
+            {" · "}
+            {formatBytes(currentFile?.size ?? 0)}
+            {" · "}
+            {duration > 0 ? formatDuration(duration) : "Reading duration…"}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onChangeClick}
+          className="btn btn-secondary btn-sm shrink-0"
+          title="Pilih video lain (Ctrl+O)"
+        >
+          Ganti video
+        </button>
+      </div>
+
+      {fileError && (
+        <p role="alert" className="mt-2 text-xs font-medium text-[var(--error)]">
+          {fileError}
+        </p>
+      )}
+    </div>
+  );
+}
+
+// ── Drop zone (shown before upload) ─────────────────────
+interface DropZoneProps {
+  dragging: boolean;
+  error: string;
+  fileError: string;
+  onDragOver: (e: React.DragEvent) => void;
+  onDragLeave: () => void;
+  onDrop: (e: React.DragEvent) => void;
+  onClick: () => void;
+  onKeyDown: (e: React.KeyboardEvent) => void;
+}
+
+function DropZone({
+  dragging,
+  error,
+  fileError,
+  onDragOver,
+  onDragLeave,
+  onDrop,
+  onClick,
+  onKeyDown,
+}: DropZoneProps) {
+  const { text } = useLanguage();
+  return (
+    <div
+      id="upload-zone"
+      role="button"
+      tabIndex={0}
+      // Named by its visible text so voice-control users can say what they see.
+      aria-labelledby="upload-zone-title"
+      aria-describedby="upload-zone-hint"
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+      onClick={onClick}
+      onKeyDown={onKeyDown}
+      // A dark "screen" waiting for footage, in every theme. The inset hairline
+      // frame tightens and turns red while a file is dragged over it.
+      className={cn(
+        "group relative flex min-h-[300px] cursor-pointer flex-col items-center justify-center gap-5 overflow-hidden rounded-[4px] border border-[var(--viewer-frame)] bg-[var(--stage)] px-6 py-14 text-center sm:min-h-[360px]",
+        "focus-visible:outline-offset-4"
+      )}
+    >
+      {/* The zone itself is visible from the first frame (it holds the main
+          call to action and is the page's LCP element); only this inner
+          hairline frame draws in. */}
+      <span
+        aria-hidden="true"
+        className={cn(
+          "frame-inset pointer-events-none absolute rounded-[2px] border transition-[inset,border-color] duration-base ease-out",
+          dragging
+            ? "inset-2 border-[var(--accent)]"
+            : "inset-4 border-white/15 group-hover:inset-3 group-hover:border-white/30"
+        )}
+      />
+      <div
+        aria-hidden="true"
+        className={cn(
+          "flex h-12 w-12 items-center justify-center rounded-full border text-[var(--viewer-text)] transition-transform duration-base ease-out",
+          dragging ? "-translate-y-1 border-[var(--accent)]" : "border-white/30 group-hover:-translate-y-0.5"
+        )}
+      >
+        <Upload size={18} />
+      </div>
+      <div className="relative">
+        <p id="upload-zone-title" className="display text-2xl text-[var(--viewer-text)] sm:text-3xl">
+          {dragging ? text("Lepas untuk membuka media", "Drop to open media") : text("Buat proyek baru", "Create a new project")}
+        </p>
+        <p id="upload-zone-hint" className="mt-2 text-sm text-[var(--viewer-muted)]">
+          {text("Pilih video atau gambar dari galeri", "Choose a video or image from your gallery")} · {SUPPORTED_FORMATS} / JPG, PNG, WebP {text("hingga", "up to")} {formatBytes(MAX_FILE_SIZE)}
+        </p>
+      </div>
+      {/* Visual affordance only: the whole zone is the button, so this can't
+          be a nested <button>. */}
+      <span
+        aria-hidden="true"
+        className="relative inline-flex min-h-[2.25rem] items-center gap-3 rounded-pill bg-[var(--viewer-text)] px-4 text-sm font-medium text-[var(--viewer)] transition-transform duration-fast group-active:scale-[0.97]"
+      >
+        {text("Pilih media dari galeri", "Choose media from gallery")}
+        <span className="hidden text-xs opacity-70 sm:inline">Ctrl O</span>
+      </span>
+
+      {/* Errors sit on the dark screen, so they use the dark-theme error tint. */}
+      {error && (
+        <p role="alert" className="relative max-w-md rounded-control border border-[var(--viewer-error)] px-3 py-2 text-xs text-[var(--viewer-text)]">
+          {error}
+        </p>
+      )}
+      {fileError && (
+        <p role="alert" className="relative max-w-md text-sm text-[var(--viewer-error)]">
+          {fileError}
+        </p>
+      )}
+    </div>
+  );
+}
+
+export default function FileUpload({
+  onFileSelect,
+  currentFile,
+  fileError,
+  duration,
+}: Props) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  const { text } = useLanguage();
+
+  const [dragging, setDragging] = useState(false);
+  const [pageDragging, setPageDragging] = useState(false);
+  const [error, setError] = useState("");
+  const [warning, setWarning] = useState("");
+  const [preparing, setPreparing] = useState(false);
+  const dragCounterRef = useRef(0);
+
+  // ── Keyboard shortcut Ctrl+O ──────────────────────────
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        inputRef.current?.click();
+      }
+    };
+    document.addEventListener("keydown", handler);
+    return () => document.removeEventListener("keydown", handler);
+  }, []);
+
+  // ── File validation ───────────────────────────────────
+  // Declared before the drag-and-drop effect below, which depends on it —
+  // referencing it earlier (as it was previously) meant the effect's `[]`
+  // dependency array (with exhaustive-deps silenced) captured whatever
+  // handleFile was on mount and never picked up a later one if onFileSelect
+  // ever changed identity.
+  const handleFile = useCallback(async (file: File) => {
+    setError("");
+    setWarning("");
+
+    if (!file.type.startsWith("video/") && !isImageFile(file)) {
+      setError(
+        text(
+          `Berkas ini bukan video atau gambar. Pilih berkas ${SUPPORTED_FORMATS} atau gambar JPG/PNG/WebP.`,
+          `That file isn't a video or image. Choose a ${SUPPORTED_FORMATS} file or a JPG/PNG/WebP image.`
+        )
+      );
+      return;
+    }
+
+    if (file.size > MAX_FILE_SIZE) {
+      setError(
+        `This file is ${formatBytes(file.size)}. The maximum is ${formatBytes(MAX_FILE_SIZE)}.`
+      );
+      return;
+    }
+
+    if (file.size > WARNING_FILE_SIZE) {
+      // No time estimate: export speed depends on codec, resolution and
+      // device far more than on file size, and it hasn't been measured.
+      setWarning(
+        text(
+          `Berkas besar (${formatBytes(file.size)}). Ekspor bisa memakan beberapa menit dan mungkin gagal pada perangkat dengan memori terbatas.`,
+          `Large file (${formatBytes(file.size)}). Export can take several minutes and may fail on devices with limited memory.`
+        )
+      );
+    }
+
+    if (isImageFile(file)) {
+      setPreparing(true);
+      try {
+        const videoFile = await imageToVideoFile(file);
+        onFileSelect(videoFile);
+      } catch {
+        setError(
+          text(
+            "Gambar tidak dapat diproses di perangkat ini. Coba gambar JPG atau PNG lain.",
+            "This image couldn't be processed on this device. Try another JPG or PNG image."
+          )
+        );
+      } finally {
+        setPreparing(false);
+      }
+      return;
+    }
+
+    onFileSelect(file);
+  }, [onFileSelect, text]);
+
+  // ── Page-level drag overlay ───────────────────────────
+  // Uses a counter so nested dragenter/dragleave don't flicker
+  useEffect(() => {
+    const onDragEnter = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounterRef.current += 1;
+      if (dragCounterRef.current === 1) setPageDragging(true);
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounterRef.current -= 1;
+      if (dragCounterRef.current === 0) setPageDragging(false);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      e.preventDefault(); // required to allow drop
+    };
+
+    const onDrop = (e: DragEvent) => {
+      e.preventDefault();
+      dragCounterRef.current = 0;
+      setPageDragging(false);
+
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handleFile(file);
+    };
+
+    document.addEventListener("dragenter", onDragEnter);
+    document.addEventListener("dragleave", onDragLeave);
+    document.addEventListener("dragover", onDragOver);
+    document.addEventListener("drop", onDrop);
+
+    return () => {
+      document.removeEventListener("dragenter", onDragEnter);
+      document.removeEventListener("dragleave", onDragLeave);
+      document.removeEventListener("dragover", onDragOver);
+      document.removeEventListener("drop", onDrop);
+    };
+  }, [handleFile]);
+
+  // ── Drop zone (inner) handler ─────────────────────────
+  // Only resets the zone's highlight: the drop bubbles to the document-level
+  // listener above, which handles the file. Handling it here as well ran
+  // validation and metadata extraction twice for every drop on the zone.
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+  };
+
+  return (
+    <>
+      {/* ── Page-level drag overlay ── */}
+      {pageDragging && (
+        <div
+          aria-live="polite"
+          className="animate-fade-in pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-6"
+        >
+          <div className="absolute inset-6 rounded-[4px] border border-white/40" aria-hidden="true" />
+          <div className="flex flex-col items-center gap-4 text-center text-[var(--viewer-text)]">
+            <Film size={26} aria-hidden="true" />
+            <p className="display text-4xl">{text("Lepas untuk membuka media", "Drop to open media")}</p>
+          </div>
+        </div>
+      )}
+
+      {/* ── Normal upload UI ── */}
+      <div className="space-y-2">
+        {error && currentFile && (
+          <p role="alert" className="text-sm text-[var(--error)]">
+            {error}
+          </p>
+        )}
+        {warning && (
+          <p role="status" className="callout callout-warning text-xs">
+            {warning}
+          </p>
+        )}
+        {preparing && (
+          <p role="status" className="callout text-xs">
+            {text("Menyiapkan gambar…", "Preparing image…")}
+          </p>
+        )}
+        {currentFile ? (
+          <FileInfo
+            currentFile={currentFile}
+            duration={duration}
+            fileError={fileError}
+            onChangeClick={() => inputRef.current?.click()}
+          />
+        ) : (
+          <div className="space-y-8">
+            <DropZone
+              dragging={dragging}
+              error={error}
+              fileError={fileError}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragging(true);
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={handleDrop}
+              onClick={() => inputRef.current?.click()}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  inputRef.current?.click();
+                }
+              }}
+            />
+            <UploadRequirements />
+          </div>
+        )}
+        <input
+          ref={inputRef}
+          type="file"
+          accept="video/*,image/*"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) handleFile(f);
+          }}
+        />
+      </div>
+    </>
+  );
+}

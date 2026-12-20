@@ -1,0 +1,254 @@
+import { isValidCrop, type CropRect } from "./crop";
+import { isWithin1080p } from "./presets";
+
+export const RECIPE_VERSION = 1;
+
+export type VideoFormat = "mp4" | "webm" | "mkv" | "gif";
+/** Sound only: the video's audio with the edit's trim, speed, volume and soundtrack. */
+export type AudioFormat = "mp3" | "wav";
+export type OutputFormat = VideoFormat | AudioFormat;
+export type ClipAnimation = "none" | "fade-in" | "fade-out" | "zoom-in" | "zoom-out" | "swirl" | "slide-right";
+
+const SAFE_BACKGROUND_COLORS = new Set([
+  "black", "white", "red", "green", "blue", "yellow", "cyan", "magenta",
+  "gray", "grey", "orange", "purple", "pink", "brown", "navy", "teal",
+  "olive", "maroon", "silver", "lime", "aqua", "fuchsia",
+]);
+
+/** Values supported by both CSS preview and FFmpeg export; invalid legacy values become black. */
+export function normalizeBackgroundColor(value: unknown): string {
+  if (typeof value !== "string") return "#000000";
+  const color = value.trim();
+  if (/^#[0-9a-f]{6}$/i.test(color)) return color.toLowerCase();
+  const named = color.toLowerCase();
+  return SAFE_BACKGROUND_COLORS.has(named) ? named : "#000000";
+}
+
+export const OUTPUT_FORMATS: readonly OutputFormat[] = ["mp4", "webm", "mkv", "gif", "mp3", "wav"];
+
+export function isAudioFormat(format: string): format is AudioFormat {
+  return format === "mp3" || format === "wav";
+}
+
+/**
+ * Text overlay data structure for rendering custom text on videos.
+ */
+export interface TextOverlay {
+  id: string;
+  text: string;
+  x: number; // Percentage (0-100) from left
+  y: number; // Percentage (0-100) from top
+  fontSize: number; // In pixels
+  color: string; // Hex color
+  fontWeight: "normal" | "bold" | "900";
+  fontFamily?: string; // Font family name (e.g., "Arial", "Inter", "CustomFont")
+  fontPath?: string; // Path/URL to custom font file for export
+  /** Text opacity from 0 to 100 percent. Missing legacy values mean fully opaque. */
+  opacity?: number;
+  /** When the text appears, in seconds of the source video. Absent: from the start. */
+  start?: number;
+  /** When the text disappears, in seconds of the source video. Absent: until the end. */
+  end?: number;
+  /** Legacy caption-box flag. Kept for project compatibility but never rendered. */
+  box?: boolean;
+  /** Outer line around glyphs, in pixels; 0 means text only. */
+  outlineWidth?: number;
+  /** Free track (0–2) above the video track where this caption is placed. */
+  track?: number;
+}
+
+export interface EditRecipe {
+  preset: string;
+  customWidth: number;
+  customHeight: number;
+  framing: "fit" | "fill";
+  trimStart: number;
+  trimEnd: number | null;
+  rotate: 0 | 90 | 180 | 270;
+  reverse: boolean;
+  mirror: boolean;
+  animation: ClipAnimation;
+  backgroundColor: string;
+  keepAudio: boolean;
+  normalizeAudio: boolean;
+  speed: number;
+  volume: number;
+  quality: number;
+  format: OutputFormat;
+  stabilization: boolean;
+  denoise: boolean;
+  brightness: number;
+  contrast: number;
+  saturation: number;
+  soundOnCompletion: boolean;
+  sharpness: number;
+  /** Run local Real-ESRGAN clarity enhancement on every rendered video frame. */
+  upscaleEnhancement: boolean;
+  textOverlays: TextOverlay[];
+  /** The part of the source kept (src/lib/crop.ts). Missing or null keeps the whole frame. */
+  crop?: CropRect | null;
+  /** Text burned into the top-left corner on export; empty or missing means no watermark. */
+  watermarkText?: string;
+  /** Watermark font name from WATERMARK_FONTS; missing uses the default font. */
+  watermarkFont?: string;
+  /** Watermark style: model1 cinematic, model2 modern graphic, model3 signature. */
+  watermarkModel?: string;
+  /** Watermark font size as a percentage of the output height. */
+  watermarkSize?: number;
+  /** Watermark text opacity in percent. */
+  watermarkOpacity?: number;
+  /** Watermark corner or center. */
+  watermarkPosition?: string;
+  /** Distance from the frame edge as a percentage of the frame. */
+  watermarkMargin?: number;
+  version: number;
+}
+
+export type OverlayPosition =
+  | "top-left"
+  | "top-right"
+  | "bottom-left"
+  | "bottom-right";
+
+export interface ImageOverlayOptions {
+  file: File | null;
+  position: OverlayPosition;
+  size: number;
+  opacity: number;
+  /** Center coordinates in the output frame, from 0 to 100 percent. */
+  x?: number;
+  y?: number;
+}
+
+export interface BackgroundMusicOptions {
+  file: File | null;
+  musicVolume: number;
+  originalAudioVolume: number;
+  loopMusic: boolean;
+  /** Use the track instead of the video's own sound, rather than mixing them. */
+  replaceAudio?: boolean;
+}
+
+export interface ExportResult {
+  blobUrl: string;
+  blob: Blob;
+  size: number;
+  width: number;
+  height: number;
+  format: OutputFormat;
+  exportDurationMs?: number;
+  dispose(): void;
+}
+
+export type ExportStatus =
+  | "idle"
+  | "loading-engine"
+  | "exporting"
+  | "done"
+  | "error";
+
+/**
+ * Phase 1 MVP: Multi-track timeline support
+ * Supports video and image layers with positioning and opacity
+ * Phase 1 limited to max 2 active video tracks due to FFmpeg.wasm constraints
+ */
+export interface TimelineTrack {
+  id: string;
+  type: "video" | "image";
+  source: File | null;
+
+  // Timing
+  startTime: number; // seconds
+  duration: number; // seconds (for image), or derived from video duration
+
+  // Layering
+  zIndex: number;
+  visible: boolean;
+  opacity: number; // 0-100
+
+  // Transform
+  position: {
+    x: number; // pixels or -1 for auto-center
+    y: number; // pixels or -1 for auto-center
+  };
+  scale: number; // 1.0 = 100%
+  rotation: 0 | 90 | 180 | 270;
+}
+
+/**
+ * Extended editor state for multi-track support
+ * Incrementally introduced; maintains backward compatibility with single-track workflow
+ */
+export interface MultiTrackEditorState {
+  timelineTracks: TimelineTrack[];
+  activeTrackId: string | null;
+  maxActiveTracks: number; // Phase 1: 2, future: unlimited
+}
+
+/** Hard ceiling only to catch nonsense; the device's memory decides what really fits. */
+export const MAX_FILE_SIZE =
+  32 * 1024 * 1024 * 1024;
+
+export const WARNING_FILE_SIZE =
+  1024 * 1024 * 1024; // 1 GB
+
+export function isValidRecipe(value: unknown): value is EditRecipe {
+  if (!value || typeof value !== "object") return false;
+  const v = value as any;
+
+  if (typeof v.version !== "number" || v.version !== RECIPE_VERSION) return false;
+  if (typeof v.preset !== "string") return false;
+  if (typeof v.customWidth !== "number" || !isFinite(v.customWidth)) return false;
+  if (typeof v.customHeight !== "number" || !isFinite(v.customHeight)) return false;
+  if (v.preset === "custom" && !isWithin1080p(v.customWidth, v.customHeight)) return false;
+  if (v.framing !== "fit" && v.framing !== "fill") return false;
+  if (typeof v.trimStart !== "number" || !isFinite(v.trimStart)) return false;
+  if (!(v.trimEnd === null || (typeof v.trimEnd === "number" && isFinite(v.trimEnd)))) return false;
+  if (![0, 90, 180, 270].includes(v.rotate)) return false;
+  // New transform properties may be absent in persisted recipes created by older builds.
+  if (v.reverse !== undefined && typeof v.reverse !== "boolean") return false;
+  if (v.mirror !== undefined && typeof v.mirror !== "boolean") return false;
+  if (v.animation !== undefined && !["none", "fade-in", "fade-out", "zoom-in", "zoom-out", "swirl", "slide-right"].includes(v.animation)) return false;
+  if (v.backgroundColor !== undefined && typeof v.backgroundColor !== "string") return false;
+  if (typeof v.keepAudio !== "boolean") return false;
+  if (typeof v.normalizeAudio !== "boolean") return false;
+  if (typeof v.speed !== "number" || !isFinite(v.speed)) return false;
+  if (typeof v.volume !== "number" || !isFinite(v.volume)) return false;
+  if (typeof v.quality !== "number" || !isFinite(v.quality)) return false;
+  if (!OUTPUT_FORMATS.includes(v.format)) return false;
+  if (typeof v.stabilization !== "boolean") return false;
+  if (typeof v.denoise !== "boolean") return false;
+  if (typeof v.brightness !== "number" || !isFinite(v.brightness)) return false;
+  if (typeof v.contrast !== "number" || !isFinite(v.contrast)) return false;
+  if (typeof v.saturation !== "number" || !isFinite(v.saturation)) return false;
+  if (typeof v.soundOnCompletion !== "boolean") return false;
+  if (typeof v.upscaleEnhancement !== "boolean") return false;
+  if (!Array.isArray(v.textOverlays)) return false;
+  if (!isValidCrop(v.crop)) return false;
+  if (v.watermarkText !== undefined && typeof v.watermarkText !== "string") return false;
+  if (v.watermarkFont !== undefined && typeof v.watermarkFont !== "string") return false;
+  if (v.watermarkModel !== undefined && !["model1", "model2", "model3"].includes(v.watermarkModel)) return false;
+  if (v.watermarkSize !== undefined && (typeof v.watermarkSize !== "number" || !isFinite(v.watermarkSize) || v.watermarkSize < 1.5 || v.watermarkSize > 8)) return false;
+  if (v.watermarkOpacity !== undefined && (typeof v.watermarkOpacity !== "number" || !isFinite(v.watermarkOpacity) || v.watermarkOpacity < 10 || v.watermarkOpacity > 100)) return false;
+  if (v.watermarkPosition !== undefined && !["top-left", "top-right", "bottom-left", "bottom-right", "center"].includes(v.watermarkPosition)) return false;
+  if (v.watermarkMargin !== undefined && (typeof v.watermarkMargin !== "number" || !isFinite(v.watermarkMargin) || v.watermarkMargin < 1 || v.watermarkMargin > 12)) return false;
+
+  for (const overlay of v.textOverlays) {
+    if (!overlay || typeof overlay !== "object") return false;
+    if (typeof overlay.id !== "string") return false;
+    if (typeof overlay.text !== "string") return false;
+    if (overlay.track !== undefined && (!Number.isInteger(overlay.track) || overlay.track < 0 || overlay.track > 2)) return false;
+    if (typeof overlay.x !== "number" || !isFinite(overlay.x) || overlay.x < 0 || overlay.x > 100) return false;
+    if (typeof overlay.y !== "number" || !isFinite(overlay.y) || overlay.y < 0 || overlay.y > 100) return false;
+    if (typeof overlay.fontSize !== "number" || !isFinite(overlay.fontSize) || overlay.fontSize < 12 || overlay.fontSize > 120) return false;
+    if (typeof overlay.color !== "string") return false;
+    if (!["normal", "bold", "900"].includes(overlay.fontWeight)) return false;
+    if (overlay.start !== undefined && (typeof overlay.start !== "number" || !isFinite(overlay.start) || overlay.start < 0)) return false;
+    if (overlay.end !== undefined && (typeof overlay.end !== "number" || !isFinite(overlay.end) || overlay.end <= (overlay.start ?? 0))) return false;
+    if (overlay.box !== undefined && typeof overlay.box !== "boolean") return false;
+    if (overlay.outlineWidth !== undefined && (typeof overlay.outlineWidth !== "number" || !isFinite(overlay.outlineWidth) || overlay.outlineWidth < 0 || overlay.outlineWidth > 12)) return false;
+    if (overlay.opacity !== undefined && (typeof overlay.opacity !== "number" || !isFinite(overlay.opacity) || overlay.opacity < 0 || overlay.opacity > 100)) return false;
+  }
+
+  return true;
+}

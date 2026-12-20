@@ -1,0 +1,464 @@
+"use client";
+
+import { useEffect, useLayoutEffect, useRef, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
+import Image from "next/image";
+import { useLanguage } from "./LanguageProvider";
+
+const TOUR_KEY = "bd_cut_studio_onboarding_complete";
+
+interface TourStep {
+  targetId: string;
+  title: [string, string];
+  description: [string, string];
+  position?: "top" | "bottom" | "left" | "right";
+  requiresFile?: boolean;
+}
+
+const TOUR_STEPS: TourStep[] = [
+  {
+    targetId: "upload-zone",
+    title: ["Selamat datang di BD Studios", "Welcome to BD Studios"],
+    description: [
+      "Editor video asli Indonesia. Pilih atau seret video, atau pilih gambar, ke area ini untuk memulai.",
+      "An Indonesian-made video editor. Pick or drag a video, or choose an image, into this area to start.",
+    ],
+    position: "bottom",
+  },
+  {
+    targetId: "preset-selector",
+    title: ["Pilih format video", "Choose a video format"],
+    description: [
+      "Pilih preset untuk Instagram, YouTube, TikTok, dan platform lainnya.",
+      "Pick a preset for Instagram, YouTube, TikTok and other platforms.",
+    ],
+    position: "left",
+  },
+  {
+    targetId: "trim",
+    title: ["Potong dan sesuaikan", "Trim and adjust"],
+    description: [
+      "Atur titik awal dan akhir di timeline, lalu sesuaikan video melalui panel kontrol.",
+      "Set the start and end points on the timeline, then adjust the video from the control panels.",
+    ],
+    position: "left",
+  },
+  {
+    targetId: "export-button",
+    title: ["Ekspor video", "Export the video"],
+    description: [
+      "Tekan Ekspor untuk memproses video langsung di perangkat Anda.",
+      "Tap Export to process the video right on your device.",
+    ],
+    position: "top",
+  },
+];
+
+const PADDING = 12; // spotlight padding around target element
+const TOOLTIP_OFFSET = 16;
+
+interface Rect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+const DEFAULT_TOOLTIP_WIDTH = 320;
+const DEFAULT_TOOLTIP_HEIGHT = 140;
+
+// Takes plain dimensions rather than reading a ref itself, so it stays a
+// pure function callable during render (initial/fallback size) and from
+// useLayoutEffect (actual measured size) alike — reading ref.current
+// directly during render isn't safe (react-hooks/refs).
+function getTooltipStyle(
+  rect: Rect,
+  position: TourStep["position"],
+  tw: number,
+  th: number,
+): React.CSSProperties {
+  const sr = {
+    top: rect.top - PADDING,
+    left: rect.left - PADDING,
+    width: rect.width + PADDING * 2,
+    height: rect.height + PADDING * 2,
+  };
+
+  switch (position) {
+    case "top":
+      return {
+        top: sr.top - th - TOOLTIP_OFFSET,
+        left: sr.left + sr.width / 2 - tw / 2,
+      };
+    case "left":
+      return {
+        top: sr.top + sr.height / 2 - th / 2,
+        left: sr.left - tw - TOOLTIP_OFFSET,
+      };
+    case "right":
+      return {
+        top: sr.top + sr.height / 2 - th / 2,
+        left: sr.left + sr.width + TOOLTIP_OFFSET,
+      };
+    case "bottom":
+    default:
+      return {
+        top: sr.top + sr.height + TOOLTIP_OFFSET,
+        left: sr.left + sr.width / 2 - tw / 2,
+      };
+  }
+}
+
+interface SpotlightProps {
+  rect: Rect;
+}
+
+function Spotlight({ rect }: SpotlightProps) {
+  const r = {
+    top: rect.top - PADDING,
+    left: rect.left - PADDING,
+    width: rect.width + PADDING * 2,
+    height: rect.height + PADDING * 2,
+  };
+
+  return (
+    <svg
+      className="fixed inset-0 w-full h-full pointer-events-none"
+      style={{ zIndex: 9998 }}
+      aria-hidden="true"
+    >
+      <defs>
+        <mask id="spotlight-mask">
+          <rect width="100%" height="100%" fill="white" />
+          <rect
+            x={r.left}
+            y={r.top}
+            width={r.width}
+            height={r.height}
+            rx={8}
+            fill="black"
+          />
+        </mask>
+      </defs>
+      <rect
+        width="100%"
+        height="100%"
+        fill="rgba(0,0,0,0.65)"
+        mask="url(#spotlight-mask)"
+      />
+      {/* Highlight ring */}
+      <rect
+        x={r.left}
+        y={r.top}
+        width={r.width}
+        height={r.height}
+        rx={4}
+        fill="none"
+        stroke="var(--ivory)"
+        strokeOpacity={0.85}
+        strokeWidth={1.5}
+      />
+    </svg>
+  );
+}
+
+interface TooltipProps {
+  step: TourStep;
+  stepIndex: number;
+  totalSteps: number;
+  rect: Rect;
+  onNext: () => void;
+  onSkip: () => void;
+  tooltipRef: React.RefObject<HTMLDivElement | null>;
+}
+
+function Tooltip({
+  step,
+  stepIndex,
+  totalSteps,
+  rect,
+  onNext,
+  onSkip,
+  tooltipRef,
+}: TooltipProps) {
+  const { text } = useLanguage();
+  const title = text(...step.title);
+  const description = text(...step.description);
+  const [style, setStyle] = useState<React.CSSProperties>(() =>
+    getTooltipStyle(rect, step.position, DEFAULT_TOOLTIP_WIDTH, DEFAULT_TOOLTIP_HEIGHT),
+  );
+
+  // Re-measure the tooltip's actual rendered size after paint (ref reads
+  // belong in an effect, not render) so positioning uses real dimensions
+  // instead of the DEFAULT_TOOLTIP_* fallback used for the first render.
+  useLayoutEffect(() => {
+    const tooltip = tooltipRef.current;
+    setStyle(
+      getTooltipStyle(
+        rect,
+        step.position,
+        tooltip?.offsetWidth ?? DEFAULT_TOOLTIP_WIDTH,
+        tooltip?.offsetHeight ?? DEFAULT_TOOLTIP_HEIGHT,
+      ),
+    );
+  }, [rect, step.position, tooltipRef]);
+
+  const isLast = stepIndex === totalSteps - 1;
+
+  return (
+    <div
+      ref={tooltipRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label={text(
+        `Langkah tur ${stepIndex + 1} dari ${totalSteps}: ${title}`,
+        `Onboarding step ${stepIndex + 1} of ${totalSteps}: ${title}`
+      )}
+      className="enter fixed z-[9999] w-80 rounded-panel shadow-[var(--shadow-overlay)] border
+        bg-[var(--surface)]
+        border-[var(--border)]
+        text-[var(--text)]"
+      style={{
+        ...style,
+        ...(stepIndex === 0
+          ? {
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              margin: "auto",
+              width: "min(20rem, calc(100vw - 2rem))",
+              maxHeight: "calc(100dvh - 2rem)",
+              overflowY: "auto",
+            }
+          : {}),
+      }}
+      tabIndex={-1}
+    >
+      {/* Progress bar */}
+      <div className="h-[3px] rounded-t-panel overflow-hidden bg-[var(--border)]">
+        <div
+          className="h-full bg-[var(--text)]"
+          style={{ width: `${((stepIndex + 1) / totalSteps) * 100}%` }}
+        />
+      </div>
+
+      <div className="p-5">
+        {stepIndex === 0 && (
+          <Image
+            src="/icons/bd-studios-512.png"
+            width={64}
+            height={64}
+            alt={text("Logo BD Studios", "BD Studios logo")}
+            unoptimized
+            className="mb-3 rounded-xl"
+          />
+        )}
+        {/* Step counter */}
+        <p className="marker mb-2">
+          ({stepIndex + 1} {text("dari", "of")} {totalSteps})
+        </p>
+
+        <h2 className="serif text-2xl leading-tight mb-2">{title}</h2>
+        <p className="text-sm text-[var(--muted)] leading-relaxed mb-4">
+          {description}
+        </p>
+
+        <div className="flex items-center justify-between gap-3">
+          <button
+            onClick={onSkip}
+            className="link text-xs text-[var(--muted)] hover:text-[var(--text)]"
+          >
+            {text("Lewati tur", "Skip tour")}
+          </button>
+          <button
+            onClick={onNext}
+            ref={(el) => {
+              el?.focus();
+            }}
+            className="btn btn-solid btn-sm"
+          >
+            {isLast ? text("Selesai", "Done") : text("Lanjut", "Next")}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function OnboardingTour() {
+  const [stepIndex, setStepIndex] = useState(0);
+  const [visible, setVisible] = useState(false);
+  const [targetRect, setTargetRect] = useState<Rect | null>(null);
+  const tooltipRef = useRef<HTMLDivElement>(null);
+  const isFirstRender = useRef(true);
+  const currentStep = TOUR_STEPS[stepIndex];
+
+  const dismiss = useCallback(() => {
+    localStorage.setItem(TOUR_KEY, "1");
+    setVisible(false);
+  }, []);
+
+  const measureTarget = useCallback((id: string): Promise<Rect | null> => {
+    return new Promise((resolve) => {
+      const attempt = (tries: number) => {
+        const el = document.getElementById(id);
+        if (el) {
+          el.scrollIntoView({ behavior: "smooth", block: "center" });
+          setTimeout(() => {
+            const r = el.getBoundingClientRect();
+            resolve({
+              top: r.top,
+              left: r.left,
+              width: r.width,
+              height: r.height,
+            });
+          }, 400); // wait for scroll to finish
+          return;
+        }
+        if (tries <= 0) {
+          resolve(null);
+          return;
+        }
+        setTimeout(() => attempt(tries - 1), 300);
+      };
+      attempt(5);
+    });
+  }, []);
+
+  // Initialise on mount
+  useEffect(() => {
+    if (localStorage.getItem(TOUR_KEY)) return;
+    const t = setTimeout(async () => {
+      const rect = await measureTarget(TOUR_STEPS[0]?.targetId ?? "");
+      if (rect) {
+        setTargetRect(rect);
+        setVisible(true);
+      }
+    }, 600);
+    return () => clearTimeout(t);
+  }, [measureTarget]);
+
+  // Measure target whenever step changes (skip on first render — init effect handles that)
+  useEffect(() => {
+    if (!visible) return;
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    if (!currentStep) {
+      // dismiss() also persists to localStorage, a real side effect beyond
+      // just state, so this branch belongs inside the effect.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      dismiss();
+      return;
+    }
+
+    let retryCount = 0;
+    const maxRetries = 10; // Retry up to ~5s with 500ms delays
+    let retryTimer: number | null = null;
+    let cancelled = false;
+
+    const tryMeasure = () => {
+      measureTarget(currentStep.targetId)
+        .then((rect) => {
+          if (cancelled) return;
+          if (rect) {
+            setTargetRect(rect);
+            setTimeout(() => tooltipRef.current?.focus(), 50);
+            retryCount = 0;
+          } else if (retryCount < maxRetries) {
+            retryCount++;
+            retryTimer = window.setTimeout(tryMeasure, 500);
+          } else {
+            // If we've retried enough, fallback to advancing or dismissing
+            if (stepIndex < TOUR_STEPS.length - 1) setStepIndex((i) => i + 1);
+            else dismiss();
+          }
+        })
+        .catch((error) => {
+          console.error("Failed to measure tour target:", error);
+          dismiss();
+        });
+    };
+
+    tryMeasure();
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) clearTimeout(retryTimer);
+    };
+  }, [stepIndex, visible, measureTarget, dismiss, currentStep]);
+
+  // Re-measure on resize or scroll so spotlight stays anchored to target.
+  // requestAnimationFrame prevents layout thrashing on rapid scroll/resize events.
+  useEffect(() => {
+    if (!visible) return;
+    let rafId: number;
+    const remeasure = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        measureTarget(TOUR_STEPS[stepIndex]?.targetId ?? "").then(setTargetRect);
+      });
+    };
+    window.addEventListener("resize", remeasure);
+    window.addEventListener("scroll", remeasure, true);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", remeasure);
+      window.removeEventListener("scroll", remeasure, true);
+    };
+  }, [visible, stepIndex, measureTarget]);
+
+  // Keyboard support
+  useEffect(() => {
+    if (!visible) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dismiss();
+      if (e.key === "ArrowRight" || e.key === "Enter") {
+        if (stepIndex < TOUR_STEPS.length - 1) setStepIndex((i) => i + 1);
+        else dismiss();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visible, stepIndex, dismiss]);
+
+  // Lock body scroll when tour is active
+  useEffect(() => {
+    if (!visible) return;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.body.style.overflow = originalOverflow;
+    };
+  }, [visible]);
+
+  if (!visible || !targetRect || !currentStep) return null;
+
+  return createPortal(
+    <>
+      {/* Clickable backdrop to skip */}
+      <div
+        className="fixed inset-0"
+        style={{ zIndex: 9997 }}
+        aria-hidden="true"
+        onClick={dismiss}
+      />
+      <Spotlight rect={targetRect} />
+      <Tooltip
+        step={currentStep}
+        stepIndex={stepIndex}
+        totalSteps={TOUR_STEPS.length}
+        rect={targetRect}
+        onNext={() => {
+          if (stepIndex < TOUR_STEPS.length - 1) setStepIndex((i) => i + 1);
+          else dismiss();
+        }}
+        onSkip={dismiss}
+        tooltipRef={tooltipRef}
+      />
+    </>,
+    document.body,
+  );
+}

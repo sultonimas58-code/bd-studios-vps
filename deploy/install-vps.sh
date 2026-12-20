@@ -27,8 +27,10 @@ npm ci
 npm run build:vps
 
 install -d "$APP_DIR"
-rm -rf "$APP_DIR/out"
-cp -a "$REPO_DIR/out" "$APP_DIR/out"
+if [[ "$APP_DIR" != "$REPO_DIR" ]]; then
+  rm -rf "$APP_DIR/out"
+  cp -a "$REPO_DIR/out" "$APP_DIR/out"
+fi
 
 install -m 0644 deploy/nginx-bd-studios.conf /etc/nginx/sites-available/bd-studios-vps
 rm -f /etc/nginx/sites-enabled/default

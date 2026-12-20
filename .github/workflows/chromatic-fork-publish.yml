@@ -42,7 +42,7 @@ jobs:
     steps:
       # Trusted code only: the default branch of this repo, not the PR head.
       - name: Checkout base repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 

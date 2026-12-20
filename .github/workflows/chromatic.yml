@@ -43,7 +43,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           # Chromatic walks git history to work out which build is the baseline
           # for this commit. With the default shallow clone it cannot find one

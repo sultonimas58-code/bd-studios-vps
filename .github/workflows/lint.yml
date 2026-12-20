@@ -7,7 +7,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # No workflow or instruction may merge or push to a PR on its own.
       - run: node scripts/ci/check-pr-automation.mjs
       - uses: oven-sh/setup-bun@v2

@@ -39,6 +39,7 @@ fi
 
 install -m 0644 deploy/nginx-bd-studios.conf /etc/nginx/sites-available/bd-studios-vps
 rm -f /etc/nginx/sites-enabled/default
+rm -f /etc/nginx/sites-enabled/bd-studios
 ln -sfn /etc/nginx/sites-available/bd-studios-vps /etc/nginx/sites-enabled/bd-studios-vps
 nginx -t
 systemctl enable --now nginx

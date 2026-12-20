@@ -47,7 +47,7 @@
     "@storybook/addon-docs": "^10.6.6",
     "@storybook/addon-themes": "^10.6.6",
     "@storybook/nextjs": "^10.6.6",
-    "@testing-library/jest-dom": "^6.0.0",
+    "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.4.3",
     "@types/node": "^25",

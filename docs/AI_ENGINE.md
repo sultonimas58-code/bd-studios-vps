@@ -44,3 +44,10 @@ bun run test --run src/lib/ai/onnxRuntime.test.ts src/lib/ai/realEsrgan.test.ts 
 bun run build
 bun run android:apk
 ```
+
+
+## Worker Ubuntu VPS (server-side)
+
+Worker eksperimental di `server/jobs-worker.mjs` juga menyediakan jalur server-side yang nyata. Mode `ai` mendecode video dengan native FFmpeg ke stream RGB, memproses satu frame pada satu waktu memakai `onnxruntime-node` CPU dan model repo `public/models/realesr-general-x4v3.onnx`, kemudian mengencode kembali ke MP4 sambil mempertahankan audio. Tile default 128 dengan padding 16 (64/128 didukung melalui `BD_AI_TILE_SIZE`), output scale selalu 1, dan resolusi dibatasi maksimum 1920×1080. Model tetap menghasilkan x4 secara internal lalu output tile dirata-ratakan 4×4 untuk mempertahankan resolusi video.
+
+Prasyarat: Node.js 20+, native `ffmpeg`/`ffprobe`, dependency `onnxruntime-node` dan `sharp` dari `npm ci`, serta file model. Jalankan `sudo bash deploy/install-worker-vps.sh`; installer menyalin `public/models` ke APP_DIR. Jalur server hanya memproses satu job aktif. Bila model/runtime gagal dimuat, job berstatus `error` dengan detail nyata, bukan fallback palsu.

@@ -113,3 +113,36 @@ npm ci
 npm run build:vps
 systemctl reload nginx
 ```
+
+### Eksperimen background video processing (VPS)
+
+Repo ini juga menyediakan prototipe terpisah untuk upload dan pemrosesan video di VPS. Frontend/editor tetap static seperti sebelumnya; `build:vps` tidak menjalankan atau membutuhkan server ini. API built-in Node.js berjalan di `127.0.0.1:8787`, menyimpan state job dan file sementara di `/var/lib/bd-studios-vps/jobs`, dan worker hanya mengambil **satu job pada satu waktu**. Job berikutnya tetap berstatus `queued`.
+
+Instalasi eksperimental (Ubuntu, root, setelah `npm run build:vps`):
+
+```bash
+sudo bash deploy/install-worker-vps.sh
+sudo systemctl status bd-studios-worker
+curl http://127.0.0.1/api/health
+```
+
+Endpoint yang tersedia:
+
+- `POST /api/jobs` — upload raw body dengan header `x-file-name` dan opsional `x-job-mode: ffmpeg` (multipart belum diperlukan; raw upload sengaja didukung agar dependency tetap minimal).
+- `GET /api/jobs/:id` — polling JSON status (`queued`, `running`, `done`, `error`) dan progress 0–100 jika durasi dapat dibaca.
+- `GET /api/jobs/:id/download` — download MP4 ketika status `done`.
+- `GET /api/health` — pemeriksaan health sederhana.
+
+Batas konservatif default adalah 512 MiB per upload, maksimum 100 file state, dan cleanup job selesai/gagal setelah 7 hari (`BD_MAX_UPLOAD_BYTES`, `BD_MAX_JOB_FILES`, dan `BD_CLEANUP_DAYS` dapat diubah di environment). Worker menjalankan `ffmpeg` native jika tersedia, mengonversi ke H.264/AAC MP4 dan menurunkan ukuran hingga maksimum 1920×1080. Ini bukan layanan multi-user: belum ada login, kuota per akun, database, retry durable, atau kontrol rate-limit publik; pasang autentikasi/rate limiting di depan API sebelum internet-facing.
+
+Mode `ai` sekarang memakai Real-ESRGAN native nyata: worker menjalankan `ffmpeg` sebagai decoder RGB stream, memproses satu frame per satu dengan `onnxruntime-node` dan model `public/models/realesr-general-x4v3.onnx`, lalu mengalirkan kembali frame ke `ffmpeg` encoder. Output dipertahankan pada ukuran input setelah batas maksimum 1920×1080; tile default 128 piksel dengan padding 16 (ubah ke 64 dengan `BD_AI_TILE_SIZE=64`). Hanya satu job diproses worker pada satu waktu.
+
+Dependency server AI adalah `onnxruntime-node` dan `sharp`; installer memasang `build-essential`, menyalin model ke APP_DIR, dan menjalankan `npm ci --omit=dev`. Uji langsung tanpa frontend:
+
+```bash
+curl -X POST --data-binary @sample.mp4 -H 'x-file-name: sample.mp4' -H 'x-job-mode: ai' http://127.0.0.1/api/jobs
+curl http://127.0.0.1/api/jobs/JOB_ID
+curl -o enhanced.mp4 http://127.0.0.1/api/jobs/JOB_ID/download
+```
+
+Jika runtime native atau model tidak dapat dimuat, job masuk `error` dengan pesan instalasi/compatibility yang jelas; worker tidak mengklaim AI berhasil. Mode `ffmpeg` (alias `standard`) tetap memakai jalur native FFmpeg biasa.

@@ -27,6 +27,7 @@ export default function BackgroundJobs() {
   const [job, setJob] = useState<Job | null>(null);
   const [status, setStatus] = useState<JobStatus>("idle");
   const [progress, setProgress] = useState(0);
+  const [uploadPercent, setUploadPercent] = useState(0);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
@@ -112,6 +113,7 @@ export default function BackgroundJobs() {
     setJob(null);
     setStatus("idle");
     setProgress(0);
+    setUploadPercent(0);
     if (selected && selected.size > MAX_UPLOAD_BYTES) {
       setFile(null);
       setMessage(`Ukuran file ${formatBytes(selected.size)} melebihi batas 512 MiB.`);
@@ -132,18 +134,49 @@ export default function BackgroundJobs() {
     setMessage("");
     setStatus("queued");
     setProgress(0);
+    setUploadPercent(0);
     try {
-      const response = await fetch("/api/jobs", {
-        method: "POST",
-        body: file,
-        headers: {
-          "x-file-name": safeHeaderFileName(file.name),
-          "x-job-mode": mode === "ai" ? "ai" : "ffmpeg",
-        },
-        signal: uploadController.signal,
+      const payload = await new Promise<Job & { error?: string }>((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        let settled = false;
+        const settleReject = (error: Error) => {
+          if (!settled) { settled = true; reject(error); }
+        };
+        const settleResolve = (value: Job & { error?: string }) => {
+          if (!settled) { settled = true; resolve(value); }
+        };
+        const handleAbort = () => {
+          xhr.abort();
+          settleReject(new DOMException("Upload dibatalkan.", "AbortError"));
+        };
+
+        uploadController.signal.addEventListener("abort", handleAbort, { once: true });
+        xhr.upload.addEventListener("progress", (event) => {
+          if (event.lengthComputable && mountedRef.current) {
+            setUploadPercent(Math.max(0, Math.min(100, Math.round((event.loaded / event.total) * 100))));
+          }
+        });
+        xhr.addEventListener("load", () => {
+          let responsePayload: (Job & { error?: string }) | null = null;
+          try { responsePayload = JSON.parse(xhr.responseText) as Job & { error?: string }; }
+          catch { settleReject(new Error("Respons server tidak valid.")); return; }
+          if (xhr.status < 200 || xhr.status >= 300) {
+            settleReject(new Error(responsePayload.error || `Upload ke VPS gagal (HTTP ${xhr.status}).`));
+            return;
+          }
+          if (!responsePayload.id) { settleReject(new Error("Respons server tidak berisi job ID.")); return; }
+          if (mountedRef.current) setUploadPercent(100);
+          settleResolve(responsePayload);
+        });
+        xhr.addEventListener("abort", () => settleReject(new DOMException("Upload dibatalkan.", "AbortError")));
+        xhr.addEventListener("error", () => settleReject(new Error("Jaringan bermasalah saat upload ke VPS.")));
+        xhr.addEventListener("timeout", () => settleReject(new Error("Upload ke VPS melebihi batas waktu.")));
+        xhr.open("POST", "/api/jobs");
+        xhr.withCredentials = true;
+        xhr.setRequestHeader("x-file-name", safeHeaderFileName(file.name));
+        xhr.setRequestHeader("x-job-mode", mode === "ai" ? "ai" : "ffmpeg");
+        xhr.send(file);
       });
-      const payload = (await response.json()) as Job & { error?: string };
-      if (!response.ok) throw new Error(payload.error || "Upload ke VPS gagal.");
       localStorage.setItem(STORAGE_KEY, payload.id);
       setJob(payload);
       setStatus(payload.status);
@@ -211,15 +244,22 @@ export default function BackgroundJobs() {
 
             <BaseButton type="button" variant="primary" size="lg" disabled={!file || busy} onClick={submit} className="w-full justify-center"><UploadCloud size={18} aria-hidden="true" /> {busy ? "Mengirim…" : "Kirim ke VPS"}</BaseButton>
 
-            <div className="rounded-control border border-[var(--border)] bg-[var(--bg)] p-4" aria-live="polite">
-              <div className="flex items-center gap-2 text-sm font-bold">
-                {status === "running" ? <Loader2 className="animate-spin" size={18} aria-hidden="true" /> : status === "done" ? <CheckCircle2 size={18} aria-hidden="true" /> : isError ? <CircleAlert size={18} aria-hidden="true" /> : status === "queued" ? <Clock3 size={18} aria-hidden="true" /> : <Clock3 size={18} aria-hidden="true" />}
-                <span>Status: {statusLabel[status]}</span>
-              </div>
-              {status === "running" && <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--border)]"><div className="h-full rounded-full bg-[var(--accent)] transition-[width]" style={{ width: `${progress}%` }} /></div>}
-              {status === "running" && <p className="mt-2 text-xs text-[var(--muted)]">Progress: {progress}% · polling setiap 2 detik</p>}
-              {message && <p className={`mt-2 text-sm leading-5 ${isError ? "text-[var(--error)]" : "text-[var(--text-secondary)]"}`}>{message}</p>}
-              {job?.id && <p className="mt-2 break-all text-[11px] text-[var(--muted)]">Job ID: {job.id}</p>}
+            <div className="grid gap-4 rounded-control border border-[var(--border)] bg-[var(--bg)] p-4" aria-live="polite">
+              {busy && <div>
+                <div className="flex items-center gap-2 text-sm font-bold"><Loader2 className="animate-spin" size={18} aria-hidden="true" /><span>Mengupload video: {uploadPercent}%</span></div>
+                <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--border)]"><div className="h-full rounded-full bg-[var(--accent)] transition-[width]" style={{ width: `${uploadPercent}%` }} /></div>
+              </div>}
+              {job?.id && <div>
+                <div className="flex items-center gap-2 text-sm font-bold">
+                  {status === "running" ? <Loader2 className="animate-spin" size={18} aria-hidden="true" /> : status === "done" ? <CheckCircle2 size={18} aria-hidden="true" /> : isError ? <CircleAlert size={18} aria-hidden="true" /> : <Clock3 size={18} aria-hidden="true" />}
+                  <span>Memproses di VPS: {statusLabel[status]}</span>
+                </div>
+                {status === "running" && <div className="mt-3 h-2 overflow-hidden rounded-full bg-[var(--border)]"><div className="h-full rounded-full bg-[var(--accent)] transition-[width]" style={{ width: `${progress}%` }} /></div>}
+                {status === "running" && <p className="mt-2 text-xs text-[var(--muted)]">Progress: {progress}% · polling setiap 2 detik</p>}
+                {job?.id && <p className="mt-2 break-all text-[11px] text-[var(--muted)]">Job ID: {job.id}</p>}
+              </div>}
+              {!busy && !job?.id && <div className="flex items-center gap-2 text-sm font-bold"><Clock3 size={18} aria-hidden="true" /><span>Status: {statusLabel[status]}</span></div>}
+              {message && <p className={`text-sm leading-5 ${isError ? "text-[var(--error)]" : "text-[var(--text-secondary)]"}`}>{message}</p>}
             </div>
 
             {status === "done" && job && <a className="btn btn-primary btn-lg inline-flex w-full justify-center" href={`/api/jobs/${encodeURIComponent(job.id)}/download`} download><Download size={18} aria-hidden="true" /> Download hasil</a>}

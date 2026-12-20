@@ -10,7 +10,12 @@ APP_DIR="${APP_DIR:-/var/www/bd-studios-vps}"
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 
 apt-get update
-apt-get install -y nginx
+apt-get install -y nginx curl ca-certificates
+
+if ! command -v node >/dev/null 2>&1 || ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 20 ? 0 : 1)'; then
+  curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+  apt-get install -y nodejs
+fi
 
 if ! swapon --show | grep -q /swapfile; then
   if [[ ! -f /swapfile ]]; then

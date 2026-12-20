@@ -132,3 +132,8 @@ NEXT_PUBLIC_DATADOG_ENV=off npm run build
 node scripts/serve-isolated.mjs        # http://127.0.0.1:4173, isolated
 ISOLATED=0 node scripts/serve-isolated.mjs 4174   # without isolation
 ```
+
+
+## Background worker authentication
+
+The VPS background jobs API is private-use. `deploy/install-worker-vps.sh` creates `/etc/bd-studios-vps/auth.env` interactively when absent, with default username `@bangdjack.real` and a hidden password prompt. The file is mode 600 and is loaded by both the jobs API and worker systemd units; credentials are never part of the repository or static frontend. `POST /api/auth/login`, `POST /api/auth/logout`, and `GET /api/auth/me` manage the HttpOnly session cookie. Job upload, status, and download endpoints require that session. HTTPS requests receive a Secure cookie; direct HTTP/IP access uses SameSite=Lax.

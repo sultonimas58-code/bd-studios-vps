@@ -122,27 +122,32 @@ Instalasi eksperimental (Ubuntu, root, setelah `npm run build:vps`):
 
 ```bash
 sudo bash deploy/install-worker-vps.sh
-sudo systemctl status bd-studios-worker
+sudo systemctl status bd-studios-jobs-api bd-studios-worker
 curl http://127.0.0.1/api/health
 ```
 
 Endpoint yang tersedia:
 
-- `POST /api/jobs` — upload raw body dengan header `x-file-name` dan opsional `x-job-mode: ffmpeg` (multipart belum diperlukan; raw upload sengaja didukung agar dependency tetap minimal).
-- `GET /api/jobs/:id` — polling JSON status (`queued`, `running`, `done`, `error`) dan progress 0–100 jika durasi dapat dibaca.
-- `GET /api/jobs/:id/download` — download MP4 ketika status `done`.
-- `GET /api/health` — pemeriksaan health sederhana.
+- `POST /api/auth/login` — menerima JSON `{ "username": "...", "password": "..." }`; kredensial dibaca hanya dari environment `AUTH_USERNAME` dan `AUTH_PASSWORD`, lalu mengeluarkan session cookie HttpOnly.
+- `POST /api/auth/logout` — menghapus session cookie.
+- `GET /api/auth/me` — memeriksa session saat ini tanpa mengembalikan data job.
+- `POST /api/jobs` — upload raw body dengan header `x-file-name` dan opsional `x-job-mode: ffmpeg` (multipart belum diperlukan; raw upload sengaja didukung agar dependency tetap minimal). Wajib login.
+- `GET /api/jobs/:id` — polling JSON status (`queued`, `running`, `done`, `error`) dan progress 0–100 jika durasi dapat dibaca. Wajib login.
+- `GET /api/jobs/:id/download` — download MP4 ketika status `done`. Wajib login.
+- `GET /api/health` — pemeriksaan health sederhana tanpa membuka data job.
 
-Batas konservatif default adalah 512 MiB per upload, maksimum 100 file state, dan cleanup job selesai/gagal setelah 7 hari (`BD_MAX_UPLOAD_BYTES`, `BD_MAX_JOB_FILES`, dan `BD_CLEANUP_DAYS` dapat diubah di environment). Worker menjalankan `ffmpeg` native jika tersedia, mengonversi ke H.264/AAC MP4 dan menurunkan ukuran hingga maksimum 1920×1080. Ini bukan layanan multi-user: belum ada login, kuota per akun, database, retry durable, atau kontrol rate-limit publik; pasang autentikasi/rate limiting di depan API sebelum internet-facing.
+Batas konservatif default adalah 512 MiB per upload, maksimum 100 file state, dan cleanup job selesai/gagal setelah 7 hari (`BD_MAX_UPLOAD_BYTES`, `BD_MAX_JOB_FILES`, dan `BD_CLEANUP_DAYS` dapat diubah di environment). Worker menjalankan `ffmpeg` native jika tersedia, mengonversi ke H.264/AAC MP4 dan menurunkan ukuran hingga maksimum 1920×1080. API background worker kini private-use dan mewajibkan session login untuk upload, polling, serta download; session token acak hanya disimpan in-memory dan akan berakhir saat service restart atau TTL habis. Installer meminta username (default `@bangdjack.real`) dan password tersembunyi sekali, menyimpan keduanya di `/etc/bd-studios-vps/auth.env` dengan mode 600, dan tidak pernah menaruh kredensial di repo/frontend. Untuk HTTPS cookie memakai `Secure`/`SameSite=None`; untuk akses HTTP via IP memakai `SameSite=Lax`. Belum ada kuota per akun, database, retry durable, atau rate-limit publik.
 
 Mode `ai` sekarang memakai Real-ESRGAN native nyata: worker menjalankan `ffmpeg` sebagai decoder RGB stream, memproses satu frame per satu dengan `onnxruntime-node` dan model `public/models/realesr-general-x4v3.onnx`, lalu mengalirkan kembali frame ke `ffmpeg` encoder. Output dipertahankan pada ukuran input setelah batas maksimum 1920×1080; tile default 128 piksel dengan padding 16 (ubah ke 64 dengan `BD_AI_TILE_SIZE=64`). Hanya satu job diproses worker pada satu waktu.
 
 Dependency server AI adalah `onnxruntime-node` dan `sharp`; installer memasang `build-essential`, menyalin model ke APP_DIR, dan menjalankan `npm ci --omit=dev`. Uji langsung tanpa frontend:
 
 ```bash
-curl -X POST --data-binary @sample.mp4 -H 'x-file-name: sample.mp4' -H 'x-job-mode: ai' http://127.0.0.1/api/jobs
-curl http://127.0.0.1/api/jobs/JOB_ID
-curl -o enhanced.mp4 http://127.0.0.1/api/jobs/JOB_ID/download
+# Login dulu; simpan cookie hanya di client lokal, jangan di repo/log.
+curl -c /tmp/bd-worker.cookies -H 'Content-Type: application/json' -d '{"username":"@bangdjack.real","password":"PASSWORD_YANG_DIISI_SAAT_INSTALL"}' http://127.0.0.1/api/auth/login
+curl -b /tmp/bd-worker.cookies -X POST --data-binary @sample.mp4 -H 'x-file-name: sample.mp4' -H 'x-job-mode: ai' http://127.0.0.1/api/jobs
+curl -b /tmp/bd-worker.cookies http://127.0.0.1/api/jobs/JOB_ID
+curl -b /tmp/bd-worker.cookies -o enhanced.mp4 http://127.0.0.1/api/jobs/JOB_ID/download
 ```
 
 Jika runtime native atau model tidak dapat dimuat, job masuk `error` dengan pesan instalasi/compatibility yang jelas; worker tidak mengklaim AI berhasil. Mode `ffmpeg` (alias `standard`) tetap memakai jalur native FFmpeg biasa.

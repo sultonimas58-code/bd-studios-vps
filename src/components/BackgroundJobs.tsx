@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, CheckCircle2, CircleAlert, Clock3, Download, Loader2, LockKeyhole, UploadCloud } from "lucide-react";
+import { ArrowLeft, CheckCircle2, CircleAlert, Clock3, Download, Loader2, LockKeyhole, LogOut, UploadCloud } from "lucide-react";
 import BaseButton from "@/components/ui/BaseButton";
 
 const MAX_UPLOAD_BYTES = 512 * 1024 * 1024;
@@ -29,6 +29,12 @@ export default function BackgroundJobs() {
   const [progress, setProgress] = useState(0);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
+  const [authenticated, setAuthenticated] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [authTab, setAuthTab] = useState<"login" | "register">("login");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [authMessage, setAuthMessage] = useState("");
   const pollAbortRef = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
 
@@ -39,6 +45,7 @@ export default function BackgroundJobs() {
         signal: controller?.signal,
       });
       const payload = (await response.json()) as Partial<Job> & { error?: string };
+      if (response.status === 401) { setAuthenticated(false); localStorage.removeItem(STORAGE_KEY); throw new Error("Sesi login berakhir."); }
       if (!response.ok) throw new Error(payload.error || "Status job tidak dapat dibaca.");
       if (!mountedRef.current) return payload;
       const nextStatus = payload.status as Exclude<JobStatus, "idle">;
@@ -75,14 +82,30 @@ export default function BackgroundJobs() {
 
   useEffect(() => {
     mountedRef.current = true;
-    const savedId = window.localStorage.getItem(STORAGE_KEY);
-    const resumeTimer = savedId ? window.setTimeout(() => startPolling(savedId), 0) : null;
-    return () => {
-      mountedRef.current = false;
-      if (resumeTimer !== null) window.clearTimeout(resumeTimer);
-      pollAbortRef.current?.abort();
-    };
+    void fetch("/api/auth/me", { cache: "no-store" }).then(async (response) => {
+      if (!mountedRef.current) return;
+      if (!response.ok) { localStorage.removeItem(STORAGE_KEY); setAuthenticated(false); setAuthReady(true); return; }
+      setAuthenticated(true); setAuthReady(true);
+      const savedId = window.localStorage.getItem(STORAGE_KEY);
+      if (savedId) startPolling(savedId);
+    }).catch(() => { if (mountedRef.current) { setAuthReady(true); setAuthMessage("Server autentikasi tidak dapat dihubungi."); } });
+    return () => { mountedRef.current = false; pollAbortRef.current?.abort(); };
   }, [startPolling]);
+
+  const login = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); setAuthMessage("");
+    try {
+      const response = await fetch("/api/auth/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }) });
+      const payload = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(payload.error || "Login gagal.");
+      setAuthenticated(true); setPassword(""); setAuthMessage("");
+    } catch (error) { setAuthMessage(error instanceof Error ? error.message : "Login gagal."); }
+  };
+
+  const logout = async () => {
+    pollAbortRef.current?.abort(); localStorage.removeItem(STORAGE_KEY); setJob(null); setStatus("idle"); setProgress(0);
+    await fetch("/api/auth/logout", { method: "POST" }).catch(() => {}); setAuthenticated(false); setAuthTab("login");
+  };
 
   const onFileChange = (selected: File | null) => {
     setMessage("");
@@ -154,10 +177,21 @@ export default function BackgroundJobs() {
             <p className="mb-2 text-[11px] font-extrabold uppercase tracking-[.2em] text-[var(--accent-text)]">BD Studios · VPS</p>
             <h1 className="text-3xl font-extrabold tracking-[-.045em] sm:text-4xl">Background Worker</h1>
             <p className="mt-3 max-w-prose text-sm leading-6 text-[var(--text-secondary)]">Kirim video ke worker pribadi di VPS dan pantau prosesnya tanpa menahan halaman ini.</p>
-            <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--muted)]"><LockKeyhole size={14} aria-hidden="true" /> Private-use · tanpa autentikasi</p>
+            <p className="mt-3 inline-flex items-center gap-2 rounded-full border border-[var(--border)] px-3 py-1.5 text-xs text-[var(--muted)]"><LockKeyhole size={14} aria-hidden="true" /> Private-use · login diperlukan</p>
           </header>
 
-          <div className="grid gap-5 p-5 sm:p-8">
+          {!authReady ? <div className="p-5 text-sm text-[var(--text-secondary)] sm:p-8">Memeriksa sesi login…</div> : !authenticated ? <div className="grid gap-5 p-5 sm:p-8">
+            <div className="grid grid-cols-2 gap-2 rounded-control border border-[var(--border)] bg-[var(--bg)] p-1" role="tablist" aria-label="Akses worker">
+              <button type="button" role="tab" aria-selected={authTab === "login"} onClick={() => setAuthTab("login")} className={`rounded-control px-3 py-2 text-sm font-bold ${authTab === "login" ? "bg-[var(--surface)] text-[var(--accent-text)]" : "text-[var(--muted)]"}`}>Login</button>
+              <button type="button" role="tab" aria-selected={authTab === "register"} onClick={() => setAuthTab("register")} className={`rounded-control px-3 py-2 text-sm font-bold ${authTab === "register" ? "bg-[var(--surface)] text-[var(--accent-text)]" : "text-[var(--muted)]"}`}>Daftar</button>
+            </div>
+            {authTab === "login" ? <form className="grid gap-4" onSubmit={login}>
+              <label className="grid gap-2 text-sm font-bold" htmlFor="worker-username">Username<input id="worker-username" className="field" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required /></label>
+              <label className="grid gap-2 text-sm font-bold" htmlFor="worker-password">Password<input id="worker-password" type="password" className="field" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete="current-password" required /></label>
+              <BaseButton type="submit" variant="primary" size="lg" className="w-full justify-center">Login</BaseButton>
+            </form> : <p className="rounded-control border border-[var(--border)] bg-[var(--bg)] p-4 text-sm leading-6 text-[var(--text-secondary)]">Pendaftaran akses melalui WhatsApp: 089607895115</p>}
+            {authMessage && <p className="text-sm text-[var(--error)]" role="alert">{authMessage}</p>}
+          </div> : <div className="grid gap-5 p-5 sm:p-8">
             <label className="grid gap-2 text-sm font-bold" htmlFor="background-video">File video <span className="font-normal text-[var(--muted)]">(maks. 512 MiB)</span>
               <input id="background-video" type="file" accept="video/*" disabled={busy} onChange={(event) => onFileChange(event.target.files?.[0] || null)} className="field w-full cursor-pointer text-sm" />
             </label>
@@ -190,7 +224,8 @@ export default function BackgroundJobs() {
 
             {status === "done" && job && <a className="btn btn-primary btn-lg inline-flex w-full justify-center" href={`/api/jobs/${encodeURIComponent(job.id)}/download`} download><Download size={18} aria-hidden="true" /> Download hasil</a>}
             {status === "error" && <BaseButton type="button" variant="secondary" onClick={() => { setStatus("idle"); setMessage(""); setJob(null); }}>Coba lagi</BaseButton>}
-          </div>
+            <BaseButton type="button" variant="secondary" onClick={logout} className="w-full justify-center"><LogOut size={17} aria-hidden="true" /> Logout</BaseButton>
+          </div>}
         </section>
       </div>
     </div>

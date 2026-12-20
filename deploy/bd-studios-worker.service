@@ -9,6 +9,7 @@ Group=bd-studios
 WorkingDirectory=/var/www/bd-studios-vps
 Environment=NODE_ENV=production
 Environment=BD_JOBS_DIR=/var/lib/bd-studios-vps/jobs
+EnvironmentFile=/etc/bd-studios-vps/auth.env
 ExecStart=/usr/bin/node /var/www/bd-studios-vps/server/jobs-worker.mjs
 Restart=on-failure
 RestartSec=3
